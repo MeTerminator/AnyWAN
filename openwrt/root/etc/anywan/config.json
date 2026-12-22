@@ -1,0 +1,12 @@
+{
+  "gateway": "192.168.1.1",
+  "lan": "br-lan",
+  "subnet": "192.168.1.0/24",
+  "wan": "pppoe-wan",
+  "mtu": 1360,
+  "probes": ["223.5.5.5:443", "1.1.1.1:443"],
+  "proxy_port": 1080,
+  "proxy_allow_all": false,
+  "proxy_clients": ["192.168.1.10"],
+  "wan_dns": ["223.5.5.5:53", "1.1.1.1:53"]
+}

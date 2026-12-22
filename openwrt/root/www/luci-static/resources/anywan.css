@@ -1,0 +1,88 @@
+.aw, .aw-dialog {
+    --edge: #8294a343;
+    --accent: #086766;
+    --teal: #91ead8;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+.aw .aw-title, .aw .aw-head, .aw .aw-hero, .aw .aw-actions, .aw-dialog .aw-actions {
+    display: flex; align-items: center; justify-content: space-between; gap: .65rem;
+}
+.aw .aw-title { margin: .5rem 0 1rem }
+.aw .aw-head { margin: 1.5rem 0 .8rem }
+.aw .aw-title h2, .aw .aw-head h3 {
+    background: none; margin: 0; padding: 0; border: 0; line-height: 1.35;
+    font-size: 1.1rem; font-weight: 650; color: inherit;
+}
+.aw .aw-title h2 { font-size: 1.65rem; letter-spacing: -.04em }
+.aw .aw-hero {
+    background: radial-gradient(ellipse at 86% 108%, #116263, transparent 66%), #102f3b;
+    color: white; border-radius: 14px; padding: 1.6rem; text-shadow: none;
+}
+.aw .aw-current { display: block; font-size: 1.85rem; line-height: 1.25; margin: .4rem 0 }
+.aw .aw-label { color: var(--teal); font-weight: 600 }
+.aw .aw-caption { opacity: .87; font-size: .89rem }
+.aw .aw-total {
+    text-align: right; padding-left: 1.6rem; white-space: nowrap;
+    border-left: 1px solid #ffffff35;
+}
+.aw .aw-total strong { font-size: 1.45rem; font-variant-numeric: tabular-nums }
+.aw .aw-list, .aw .aw-proxy { border-radius: 12px; border: 1px solid var(--edge); overflow: hidden }
+.aw .aw-row, .aw .aw-proxy {
+    display: grid; grid-template-columns: auto minmax(0,1fr) auto 10rem;
+    align-items: center; gap: .9rem; padding: 1.1rem;
+}
+.aw .aw-proxy { grid-template-columns: auto minmax(0,1fr) auto; margin-top: 1.8rem }
+.aw .aw-proxy code { color: inherit; padding: .3rem .6rem; background: #8093af19; font-size: .9rem }
+.aw .aw-row + .aw-row { border-top: 1px solid var(--edge) }
+.aw .aw-chosen { background: #16b59c0e; box-shadow: inset 4px 0 #0e927e }
+.aw .aw-name { font-size: 1.03rem }
+.aw .aw-detail { min-width: 0 }
+.aw .aw-detail .aw-sub { margin-top: .1rem }
+.aw .aw-sub, .aw-dialog .aw-sub { opacity: .78; font-size: .87rem }
+.aw p.aw-sub { margin-top: .7rem }
+.aw .aw-status { font-size: .84rem; font-weight: 600; white-space: nowrap; padding: .24rem .7rem }
+.aw .aw-status::before { content: ''; display: inline-block; width: 7px; height: 7px; background:#10917c; border-radius: 50%; margin: 0 .43rem .08rem 0 }
+.aw .aw-off::before { background: #9cabb6 }
+.aw .aw-on { color: #fff; background: var(--accent); border-radius: 25px }
+.aw .aw-on::before { background: var(--teal) }
+.aw .aw-icon {
+    display: grid; place-items: center; width: 2.6rem; height: 2.6rem;
+    border-radius: 11px; background: #8394aa18;
+}
+.aw .aw-actions, .aw-dialog .aw-actions { justify-content: flex-end }
+.aw .aw-button, .aw-dialog .aw-button {
+    display: inline-block; white-space: nowrap; padding: .45rem .85rem;
+    font: inherit; font-size: .9rem; font-weight: 600; text-shadow: none;
+    border: 1px solid #8090a273; border-radius: 8px; background: transparent;
+    color: inherit; cursor: pointer; line-height: 1.6; min-height: 36px;
+}
+.aw .aw-button:hover, .aw-dialog .aw-button:hover { background: #8294a328 }
+.aw .aw-primary, .aw-dialog .aw-primary { color: white; background: var(--accent); border-color: var(--accent) }
+.aw .aw-primary:hover, .aw-dialog .aw-primary:hover { background: #075153 }
+.aw-dialog .aw-danger, .aw-dialog .aw-danger:hover { color: white; background: #a03530 }
+.aw .aw-remove { border-color: transparent; opacity: .79; padding-inline: .45rem }
+.aw .aw-notice, .aw .aw-warning:not(:empty) { margin: 1rem 0; padding: .75rem 1rem; background: #fca52917; border-left: 3px solid #dc8a10 }
+.aw .aw-panel[aria-busy], .aw .aw-panel[data-stale] { opacity: .56 }
+.aw-dialog textarea { box-sizing: border-box; width: 100%; min-height: 5.5rem; margin: .6rem 0; resize: vertical; font-family: monospace; font-size: .95rem; word-break: break-all }
+.aw-dialog .aw-actions { margin-top: 1.5rem }
+.aw .aw-proxy-tail { flex-wrap: wrap }
+.aw-dialog.aw-proxy-form { display: flex; flex-direction: column; gap: .7rem }
+.aw-dialog .aw-check { display: flex; align-items: center; gap: .5rem; font-weight: 600; cursor: pointer }
+.aw-dialog .aw-field { display: flex; flex-direction: column; gap: .25rem }
+.aw-dialog .aw-field > span { font-size: .88rem; font-weight: 600 }
+.aw-dialog .aw-input { box-sizing: border-box; width: 100%; padding: .45rem .65rem; border: 1px solid var(--edge); border-radius: 6px; font: inherit }
+.aw-dialog .aw-proxy-form textarea { min-height: 3.8rem; margin: 0 }
+.aw-dialog .aw-err { color: #c0392b; min-height: 1.2em }
+.aw-dialog .aw-err:empty { display: none }
+@media (max-width: 680px) {
+    .aw .aw-row, .aw .aw-proxy { grid-template-columns: auto minmax(0,1fr) auto; gap: .65rem; padding: .95rem }
+    .aw .aw-actions, .aw .aw-proxy code { grid-column: 2 / -1; justify-self: start }
+    .aw .aw-actions:empty { display: none }
+    .aw .aw-hero { padding: 1.15rem }
+    .aw .aw-current { font-size: 1.32rem }
+    .aw .aw-total { padding-left: .7rem }
+    .aw .aw-total strong { font-size: 1.2rem }
+    .aw .aw-caption, .aw .aw-sub { font-size: .79rem }
+    .aw .aw-head h3 { font-size: 1rem }
+}

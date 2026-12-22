@@ -1,0 +1,7 @@
+{
+  "luci-app-anywan": {
+    "description": "AnyWAN 出口与配对管理",
+    "read":  { "ubus": { "anywan": ["status"] } },
+    "write": { "ubus": { "anywan": ["switch", "pair", "revoke", "proxy"] } }
+  }
+}

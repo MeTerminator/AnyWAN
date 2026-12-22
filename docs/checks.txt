@@ -1,0 +1,56 @@
+[race.log]
+?   	anywan/cmd/anywan	[no test files]
+ok  	anywan/internal/app	2.035s
+ok  	anywan/internal/policy	(cached)
+?   	anywan/internal/tunnel	[no test files]
+?   	anywan/tests/echo	[no test files]
+
+[androidtests.log]
+Android offline checks passed: 35
+
+[androidfinal.log]
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+package: name='net.anywan.node' versionCode='1' versionName='0.1' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+native-code: 'arm64-v8a'
+
+[owtest.log]
++ ANYWAN_VM_TEST=isolated-test-guest /testgw -test.v -test.run TestOpenWrtTunnelLifecycle
+=== RUN   TestOpenWrtTunnelLifecycle
+--- PASS: TestOpenWrtTunnelLifecycle (0.41s)
+PASS
+
+[owrelease.log]
+	"error": "AnyWAN 服务未就绪：Post \"http://localhost/status\": dial unix /var/run/anywan.sock: connect: no such file or directory"
+	"active": "wan",
+	"active": "wan",
+	"error": "出口未通过连通性检查或已离线"
+	"error": "无效的出口标识"
+	"error": "未知设备"
+PASS
+25544dd46ff82f152a7227c63f22667261d038318f1deef33af7b20ee4b6e34d  dist/luci-app-anywan-0.1.0-r1.apk
+
+[polfinal.log]
+POLICY_GATEWAY_NODE_PASS
+
+[e2e.log]
+1 packets transmitted, 1 packets received, 0% packet loss
+{"active":"wan","nodes":[],"proxy":"192.168.1.1:1080","notice":"","gateway":"192.168.1.1"}
+{"message":"正在注册虚拟出口","state":"starting"}
+{"active":"wan","nodes":[{"id":"n1-de567f54d29f","name":"备用手机","online":true,"ip":"192.168.1.100","iface":"aw1","last_seen":1797934070}],"proxy":"192.168.1.1:1080","notice":"","gateway":"192.168.1.1"}
+{"message":"已提供出口，实际使用由路由器选择","state":"online"}
+2 packets transmitted, 2 packets received, 0% packet loss
+NODE_SOURCE=172.16.4.2
+PROXY_SOURCE=172.16.3.2
+UDP_SOURCE=172.16.4.2
+CONNECT_UPLOAD=172.16.3.2/1048576
+WAN_DOWN_HTTP_STATUS=502
+		iifname "aw1" oifname "br-lan" ct direction reply ct state { established, related } counter packets 14 bytes 1088 accept comment "anywan-in"
+		iifname "br-lan" oifname "aw1" ct mark & 0xffff0000 == 0xa7010000 counter packets 16 bytes 1108 accept comment "anywan-out"
+{"message":"正在注册虚拟出口","state":"starting"}
+{"active":"n1-de567f54d29f","nodes":[{"id":"n2-148d7a1f68e3","name":"Linux 节点","online":true,"ip":"192.168.1.101","iface":"aw2","last_seen":1797934075},{"id":"n1-de567f54d29f","name":"备用手机","online":true,"ip":"192.168.1.100","iface":"aw1","last_seen":1797934076}],"proxy":"192.168.1.1:1080","notice":"","gateway":"192.168.1.1"}
+SECOND_NODE_SOURCE=172.16.5.2
+{"message":"凭证无效或已过期，请重新配对","state":"error"}
+{"active":"wan","nodes":[{"id":"n1-de567f54d29f","name":"备用手机","online":false,"ip":"","iface":"aw1","last_seen":1797934076}],"proxy":"192.168.1.1:1080","notice":"出口探测失败，已恢复 WAN","gateway":"192.168.1.1"}
+E2E_PASS
+

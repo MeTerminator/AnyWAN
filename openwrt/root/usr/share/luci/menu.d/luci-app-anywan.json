@@ -1,0 +1,8 @@
+{
+  "admin/services/anywan": {
+    "title": "AnyWAN",
+    "order": 46,
+    "action": { "type": "view", "path": "anywan" },
+    "depends": { "acl": ["luci-app-anywan"] }
+  }
+}
