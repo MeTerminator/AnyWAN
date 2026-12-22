@@ -23,6 +23,7 @@ type NodeConfig struct {
 	Credential string   `json:"credential"`
 	LAN        string   `json:"lan"`
 	Uplink     string   `json:"uplink"`
+	Uplink6    string   `json:"uplink6,omitempty"`
 	DNS        []string `json:"dns,omitempty"`
 }
 
@@ -102,8 +103,13 @@ func RunNode(ctx context.Context, n NodeConfig, cmds <-chan string, status func(
 		return e
 	}
 	pin, token, _ := strings.Cut(n.Credential, ".")
+	uplink6 := n.Uplink6
+	if uplink6 == "" {
+		uplink6 = strings.TrimPrefix(n.Uplink, "v4-")
+	}
+	ipv6 := policy.DetectIPv6(uplink6)
 	d := net.Dialer{Control: tunnel.Control(n.LAN)}
-	s := session{url: fmt.Sprintf("https://%s:%d", n.Gateway, controlPort), token: token, hello: hello{Name: n.Name, Public: key.Public, DNS: validateIPv4AddrPorts(n.DNS, 4)}, client: http.Client{
+	s := session{url: fmt.Sprintf("https://%s:%d", n.Gateway, controlPort), token: token, hello: hello{Name: n.Name, Public: key.Public, DNS: validateIPv4AddrPorts(n.DNS, 4), IPv6: ipv6}, client: http.Client{
 		Timeout: 7 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{TLSClientConfig: pinnedTLS(pin), DialContext: d.DialContext},
 	}}
@@ -131,7 +137,14 @@ func RunNode(ctx context.Context, n NodeConfig, cmds <-chan string, status func(
 		return errors.New("无效网关网段")
 	}
 	pc := policy.Config{Iface: "awNode", Address: o.Address, Peer: o.Peer, LAN: n.LAN, Subnet: o.Subnet, Uplink: n.Uplink, MTU: o.MTU, Android: runtime.GOOS == "android"}
-	dev, e := tunnel.Open(tunnel.Config{Name: pc.Iface, Peer: o.Public, Endpoint: fmt.Sprintf("%s:%d", n.Gateway, o.Port), LAN: n.LAN, Keys: key, Allowed: []string{o.Subnet, o.Peer + "/32"}, MTU: o.MTU})
+	allowed := []string{o.Subnet, o.Peer + "/32"}
+	if validGlobalIPv6(o.IPv6) && o.IPv6Peer != "" {
+		pc.Uplink6 = uplink6
+		pc.IPv6 = o.IPv6
+		pc.IPv6Peer = o.IPv6Peer
+		allowed = append(allowed, o.IPv6+"/128")
+	}
+	dev, e := tunnel.Open(tunnel.Config{Name: pc.Iface, Peer: o.Public, Endpoint: fmt.Sprintf("%s:%d", n.Gateway, o.Port), LAN: n.LAN, Keys: key, Allowed: allowed, MTU: o.MTU})
 	if e != nil {
 		return e
 	}

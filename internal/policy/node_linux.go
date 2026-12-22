@@ -23,9 +23,161 @@ var nodeChains = []nodeChain{
 	{"nat", "POSTROUTING", "ANYWAN_NAT"},
 }
 
+var nodeChains6 = []nodeChain{
+	{"filter", "FORWARD", "ANYWAN_FWD"},
+	{"filter", "INPUT", "ANYWAN_INPUT"},
+}
+
 func (ch nodeChain) ipt(args ...string) (string, error) {
 	a := []string{"-w", "2", "-t", ch.table}
 	return run("", "iptables", append(a, args...)...)
+}
+
+func (ch nodeChain) ipt6(args ...string) (string, error) {
+	a := []string{"-w", "2", "-t", ch.table}
+	return run("", "ip6tables", append(a, args...)...)
+}
+
+func (ch nodeChain) clear6() error {
+	rules, err := ch.ipt6("-S")
+	if err != nil {
+		return err
+	}
+	exists := false
+	for _, line := range strings.Split(rules, "\n") {
+		if line == "-N "+ch.name {
+			exists = true
+		}
+		if line == "-A "+ch.parent+" -j "+ch.name {
+			if _, err = ch.ipt6("-D", ch.parent, "-j", ch.name); err != nil {
+				return err
+			}
+		}
+	}
+	if !exists {
+		return nil
+	}
+	if _, err = ch.ipt6("-F", ch.name); err != nil {
+		return err
+	}
+	_, err = ch.ipt6("-X", ch.name)
+	return err
+}
+
+func setFirewall6(c Config, closeOther6 bool) error {
+	byChain := map[string][]string{
+		"ANYWAN_INPUT": {"-i " + c.Iface + " -j DROP"},
+		"ANYWAN_FWD": {
+			"-i " + c.Uplink6 + " -o " + c.Iface + " -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
+			"-i " + c.Iface + " -o " + c.Uplink6 + " -s " + c.IPv6 + "/128 -j ACCEPT",
+			"-i " + c.Iface + " -j DROP",
+			"-o " + c.Iface + " -j DROP",
+		},
+	}
+	if closeOther6 {
+		byChain["ANYWAN_FWD"] = append(byChain["ANYWAN_FWD"], "-i "+c.Uplink6+" -j DROP")
+	}
+	for _, ch := range nodeChains6 {
+		if _, err := ch.ipt6("-N", ch.name); err != nil {
+			return err
+		}
+		for _, line := range byChain[ch.name] {
+			if _, err := ch.ipt6(append([]string{"-A", ch.name}, strings.Fields(line)...)...); err != nil {
+				return err
+			}
+		}
+		if _, err := ch.ipt6("-I", ch.parent, "1", "-j", ch.name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DetectIPv6 inspects uplink for a non-deprecated global unicast /64 (or <= 64)
+// IPv6 address and a usable IPv6 default route. Returns a dedicated /128 inside
+// that prefix (e.g. <prefix>:a701::1) for OpenWrt NAT66, or "" if unavailable.
+func DetectIPv6(uplink string) string {
+	if !validLink.MatchString(uplink) {
+		return ""
+	}
+	l, err := nl.LinkByName(uplink)
+	if err != nil || l.Attrs().Flags&net.FlagUp == 0 {
+		return ""
+	}
+	if _, err := uplinkRoute6(uplink); err != nil {
+		return ""
+	}
+	addrs, err := nl.AddrList(l, nl.FAMILY_V6)
+	if err != nil {
+		return ""
+	}
+	for _, a := range addrs {
+		if a.IP == nil || !a.IP.IsGlobalUnicast() || a.IP.IsPrivate() || a.IP.IsLinkLocalUnicast() {
+			continue
+		}
+		if a.Flags&unix.IFA_F_DEPRECATED != 0 || a.Flags&unix.IFA_F_TENTATIVE != 0 {
+			continue
+		}
+		ones, bits := a.Mask.Size()
+		if bits != 128 || ones > 64 {
+			continue
+		}
+		var cand [16]byte
+		ip16 := a.IP.To16()
+		if ip16 == nil {
+			continue
+		}
+		copy(cand[:8], ip16[:8])
+		cand[8], cand[9] = 0xa7, 0x01
+		cand[15] = 0x01
+		if net.IP(cand[:]).Equal(a.IP) {
+			cand[15] = 0x02
+		}
+		return net.IP(cand[:]).String()
+	}
+	return ""
+}
+
+func uplinkRoute6(name string) (nl.Route, error) {
+	l, err := nl.LinkByName(name)
+	if err != nil {
+		return nl.Route{}, err
+	}
+	if l.Attrs().Flags&net.FlagUp == 0 {
+		return nl.Route{}, fmt.Errorf("IPv6 uplink %s is down", name)
+	}
+	idx := l.Attrs().Index
+	all, err := nl.RouteListFiltered(nl.FAMILY_V6, &nl.Route{LinkIndex: idx}, nl.RT_FILTER_OIF|nl.RT_FILTER_TABLE)
+	if err != nil {
+		return nl.Route{}, err
+	}
+	best := bestDefault(all)
+	if best == nil {
+		return nl.Route{}, fmt.Errorf("%s has no usable IPv6 default route", name)
+	}
+	_, def, _ := net.ParseCIDR("::/0")
+	out := nl.Route{Table: nodeOut, Family: nl.FAMILY_V6, Dst: def, LinkIndex: idx, Scope: nl.SCOPE_UNIVERSE, Protocol: proto}
+	if best.Gw.To16() != nil && !best.Gw.IsUnspecified() {
+		out.Gw = best.Gw
+	} else {
+		out.Scope = nl.SCOPE_LINK
+	}
+	return out, nil
+}
+
+func nodeRoutes6(c Config, tunIdx int, out nl.Route) error {
+	if err := addRoute(out); err != nil {
+		return err
+	}
+	if err := addRule(routingRule6(ruleOutbound, nodeOut, c.Iface)); err != nil {
+		return err
+	}
+	if err := addRoute(route6(nodeIn, tunIdx, c.IPv6+"/128")); err != nil {
+		return err
+	}
+	r := routingRule6(ruleReturn, nodeIn, c.Uplink6)
+	_, r.Dst, _ = net.ParseCIDR(c.IPv6 + "/128")
+	return addRule(r)
 }
 
 func (ch nodeChain) clear() error {
@@ -195,8 +347,12 @@ func nodeRoutes(c Config, tunIdx int, out nl.Route) error {
 
 var node struct {
 	sync.Mutex
-	iface   string
-	restore bool
+	iface      string
+	restore    bool
+	v6Active   bool
+	uplink6    string
+	restoreV6  bool
+	restoreRA  string
 }
 
 func StartNode(c Config) (err error) {
@@ -239,7 +395,46 @@ func StartNode(c Config) (err error) {
 	if err = writeKnob(c.Uplink, "forwarding", "1"); err != nil {
 		return err
 	}
-	return writeKnob(c.Iface, "forwarding", "1")
+	if err = writeKnob(c.Iface, "forwarding", "1"); err != nil {
+		return err
+	}
+	// Optional pure-L3 IPv6 forwarding (no NAT66 required on Android).
+	// Errors here are non-fatal so IPv4 continues working via Scheme B fallback.
+	if c.IPv6 != "" && c.Uplink6 != "" {
+		if out6, e6 := uplinkRoute6(c.Uplink6); e6 == nil {
+			cur6, eCur := os.ReadFile(sysctl6(c.Uplink6, "forwarding"))
+			ra6, _ := os.ReadFile(sysctl6(c.Uplink6, "accept_ra"))
+			closeOther6 := eCur == nil && strings.TrimSpace(string(cur6)) == "0"
+			prevRA := strings.TrimSpace(string(ra6))
+			if e := setFirewall6(c, closeOther6); e == nil {
+				if e := nodeRoutes6(c, index, out6); e == nil {
+					if prevRA == "1" {
+						_ = writeKnob6(c.Uplink6, "accept_ra", "2")
+					}
+					if writeKnob6(c.Uplink6, "forwarding", "1") == nil && writeKnob6(c.Iface, "forwarding", "1") == nil {
+						node.v6Active = true
+						node.uplink6 = c.Uplink6
+						node.restoreV6 = closeOther6
+						if prevRA == "1" {
+							node.restoreRA = "1"
+						}
+					} else {
+						for _, ch := range nodeChains6 {
+							_ = ch.clear6()
+						}
+						_ = removePolicy6(func(p, t int) bool {
+							return (p == ruleOutbound && t == nodeOut) || (p == ruleReturn && t == nodeIn)
+						}, func(t int) bool { return t == nodeOut || t == nodeIn })
+					}
+				} else {
+					for _, ch := range nodeChains6 {
+						_ = ch.clear6()
+					}
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func StopNode(c Config) error {
@@ -265,13 +460,37 @@ func cleanupNode(c Config) error {
 				err = errors.Join(err, e)
 			}
 		}
+		if node.v6Active {
+			if e := writeKnob6(c.Iface, "forwarding", "0"); e != nil && !os.IsNotExist(e) {
+				err = errors.Join(err, e)
+			}
+			if node.restoreV6 && node.uplink6 != "" {
+				if e := writeKnob6(node.uplink6, "forwarding", "0"); e != nil && !os.IsNotExist(e) {
+					err = errors.Join(err, e)
+				}
+			}
+			if node.restoreRA != "" && node.uplink6 != "" {
+				_ = writeKnob6(node.uplink6, "accept_ra", node.restoreRA)
+			}
+		}
 	}
 	node.iface = ""
 	node.restore = false
+	node.v6Active = false
+	node.uplink6 = ""
+	node.restoreV6 = false
+	node.restoreRA = ""
 	for _, ch := range nodeChains {
 		err = errors.Join(err, ch.clear())
 	}
-	return errors.Join(err, removePolicy(func(p, t int) bool {
+	for _, ch := range nodeChains6 {
+		_ = ch.clear6()
+	}
+	err = errors.Join(err, removePolicy(func(p, t int) bool {
 		return (p == ruleOutbound && t == nodeOut) || (p == ruleReturn && t == nodeIn)
 	}, func(t int) bool { return t == nodeOut || t == nodeIn }))
+	_ = removePolicy6(func(p, t int) bool {
+		return (p == ruleOutbound && t == nodeOut) || (p == ruleReturn && t == nodeIn)
+	}, func(t int) bool { return t == nodeOut || t == nodeIn })
+	return err
 }

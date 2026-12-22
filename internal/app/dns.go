@@ -25,9 +25,10 @@ const (
 )
 
 type dnsTarget struct {
-	iface     string
-	localIP   string
-	upstreams []string
+	iface      string
+	localIP    string
+	upstreams  []string
+	filterAAAA bool
 }
 
 func (g *gateway) activeDNS() dnsTarget {
@@ -49,10 +50,64 @@ func (g *gateway) activeDNS() dnsTarget {
 					up = append(up, s)
 				}
 			}
-			return dnsTarget{iface: l.pc.Iface, localIP: l.pc.Address, upstreams: up}
+			return dnsTarget{iface: l.pc.Iface, localIP: l.pc.Address, upstreams: up, filterAAAA: !l.pc.IPv6Ready}
 		}
 	}
-	return dnsTarget{iface: g.cfg.WAN, upstreams: append([]string(nil), g.cfg.DNS...)}
+	return dnsTarget{iface: g.cfg.WAN, upstreams: append([]string(nil), g.cfg.DNS...), filterAAAA: false}
+}
+
+// isAAAAQuery reports whether msg is a standard DNS query with a single
+// Question asking for QTYPE=AAAA (28) in QCLASS=IN (1).
+func isAAAAQuery(msg []byte) (end int, ok bool) {
+	if len(msg) < 17 {
+		return 0, false
+	}
+	// Must be a standard query (QR=0, OPCODE=0) with QDCOUNT==1.
+	if msg[2]&0xf8 != 0 {
+		return 0, false
+	}
+	if binary.BigEndian.Uint16(msg[4:6]) != 1 {
+		return 0, false
+	}
+	i := 12
+	for {
+		if i >= len(msg) {
+			return 0, false
+		}
+		l := int(msg[i])
+		i++
+		if l == 0 {
+			break
+		}
+		if l >= 64 || i+l > len(msg) {
+			return 0, false
+		}
+		i += l
+	}
+	if i+4 > len(msg) {
+		return 0, false
+	}
+	qtype := binary.BigEndian.Uint16(msg[i : i+2])
+	qclass := binary.BigEndian.Uint16(msg[i+2 : i+4])
+	if qtype != 28 || qclass != 1 {
+		return 0, false
+	}
+	return i + 4, true
+}
+
+// makeNODATAResponse synthesizes a valid NOERROR empty answer (NODATA) for an
+// AAAA query so dual-stack clients immediately fall back to IPv4 without delay.
+func makeNODATAResponse(query []byte, qend int) []byte {
+	resp := make([]byte, qend)
+	copy(resp, query[:qend])
+	rd := query[2] & 0x01
+	resp[2] = 0x80 | rd // QR=1, OPCODE=0, AA=0, TC=0, RD=copied
+	resp[3] = 0x80      // RA=1, Z=0, RCODE=0 (NOERROR)
+	resp[4], resp[5] = 0, 1
+	resp[6], resp[7] = 0, 0
+	resp[8], resp[9] = 0, 0
+	resp[10], resp[11] = 0, 0
+	return resp
 }
 
 func forwardDNSUDP(ctx context.Context, target dnsTarget, query []byte) ([]byte, error) {
@@ -193,9 +248,17 @@ func serveDNSUDP(ctx context.Context, pc net.PacketConn, g *gateway, slots chan 
 			go func() {
 				defer func() { <-slots }()
 				target := g.activeDNS()
-				resp, err := forwardDNSUDP(ctx, target, query)
-				if err != nil {
-					return
+				var resp []byte
+				if target.filterAAAA {
+					if qend, ok := isAAAAQuery(query); ok {
+						resp = makeNODATAResponse(query, qend)
+					}
+				}
+				if resp == nil {
+					resp, err = forwardDNSUDP(ctx, target, query)
+					if err != nil {
+						return
+					}
 				}
 				pc.SetWriteDeadline(time.Now().Add(dnsTimeout))
 				_, _ = pc.WriteTo(resp, addr)
@@ -222,9 +285,18 @@ func serveDNSTCPConn(ctx context.Context, c net.Conn, g *gateway) {
 			return
 		}
 		target := g.activeDNS()
-		resp, err := forwardDNSTCP(ctx, target, query)
-		if err != nil {
-			return
+		var resp []byte
+		if target.filterAAAA {
+			if qend, ok := isAAAAQuery(query); ok {
+				resp = makeNODATAResponse(query, qend)
+			}
+		}
+		if resp == nil {
+			var err error
+			resp, err = forwardDNSTCP(ctx, target, query)
+			if err != nil {
+				return
+			}
 		}
 		out := make([]byte, 2+len(resp))
 		binary.BigEndian.PutUint16(out[:2], uint16(len(resp)))

@@ -85,4 +85,31 @@ func TestGatewayClassifier(t *testing.T) {
 	if !strings.Contains(guardScript(g), `iifname "aw1" drop`) {
 		t.Fatal("missing unsolicited traffic guard")
 	}
+	// Dual-stack IPv6 mode emits nat6, IPv6 classify, IPv6 MSS clamp, and drops the IPv6 reject rule.
+	g.IPv6 = "2408:8000:1234:5678:a701::1"
+	g.IPv6Peer = "fd77:231:1::2"
+	g.IPv6Ready = true
+	g.LAN6 = []string{"2408:8000:abcd::/64"}
+	if err := g.validate(false); err != nil {
+		t.Fatal(err)
+	}
+	s6 := gatewayScript(g)
+	for _, want := range []string{
+		"chain nat6",
+		"snat ip6 to 2408:8000:1234:5678:a701::1",
+		"meta nfproto ipv6 ip6 daddr != 2000::/3 return",
+		"meta nfproto ipv6 ip6 daddr { 2408:8000:abcd::/64 } return",
+		"meta nfproto ipv6 tcp flags & syn == syn tcp option maxseg size > 1300 tcp option maxseg size set 1300",
+		`iifname "br-lan" oifname "pppoe-wan" ct direction original ct status != dnat ip6 daddr 2000::/3 ct mark & 0xffff0000 != 0xa7010000`,
+	} {
+		if !strings.Contains(s6, want) {
+			t.Errorf("missing dual-stack rule %q in:\n%s", want, s6)
+		}
+	}
+	if strings.Contains(s6, "ct state new reject with icmpv6 type no-route") {
+		t.Error("dual-stack mode must not reject new IPv6")
+	}
+	if !strings.Contains(guardScript(g), `ip6 daddr 2408:8000:1234:5678:a701::1 ct direction reply`) {
+		t.Error("missing IPv6 reply guard")
+	}
 }

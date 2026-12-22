@@ -225,13 +225,19 @@ func TestTwoNodeIsolationAndRepair(t *testing.T) {
 	if _, err := g.request("switch", tokA, "192.168.1.101", hello{Name: "A", Public: kA.Public, Target: idB}); err == nil {
 		t.Fatal("A switched to B")
 	}
-	// Active DNS follows B.
+	// Active DNS follows B and enables AAAA fallback filter when IPv6 is not ready.
 	g.links[idB].pc.Iface = "aw2"
 	g.links[idB].pc.Address = "10.231.2.1"
 	dns := g.activeDNS()
-	if dns.iface != "aw2" || len(dns.upstreams) == 0 || dns.upstreams[0] != "8.8.8.8:53" {
-		t.Fatalf("unexpected activeDNS: %+v", dns)
+	if dns.iface != "aw2" || len(dns.upstreams) == 0 || dns.upstreams[0] != "8.8.8.8:53" || !dns.filterAAAA {
+		t.Fatalf("unexpected activeDNS (v4-only): %+v", dns)
 	}
+	// When IPv6 becomes ready, AAAA filtering turns off automatically.
+	g.links[idB].pc.IPv6Ready = true
+	if dns6 := g.activeDNS(); dns6.filterAAAA {
+		t.Fatalf("expected filterAAAA=false when IPv6Ready=true: %+v", dns6)
+	}
+	g.links[idB].pc.IPv6Ready = false
 	// Simulate fw4 reload: healthy fails, repair succeeds -> stays on B.
 	repaired := 0
 	g.healthy = func(policy.Config) error { return os.ErrNotExist }

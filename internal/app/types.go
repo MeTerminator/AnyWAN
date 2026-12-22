@@ -32,7 +32,8 @@ type Config struct {
 	Subnet       string   `json:"subnet"`
 	WAN          string   `json:"wan"`
 	MTU          int      `json:"mtu"`
-	Probes       []string `json:"probes"`
+	Probes        []string `json:"probes"`
+	Probes6       []string `json:"probes6,omitempty"`
 	ProxyPort     int      `json:"proxy_port"`
 	ProxyAllowAll bool     `json:"proxy_allow_all,omitempty"`
 	DNSPort       int      `json:"dns_port,omitempty"`
@@ -46,6 +47,13 @@ type ProxyConfig struct {
 	AllowAll bool     `json:"allow_all"`
 	Clients  []string `json:"clients"`
 	DNS      []string `json:"wan_dns"`
+}
+
+func (c Config) probes6() []string {
+	if len(c.Probes6) > 0 {
+		return c.Probes6
+	}
+	return []string{"[2400:3200::1]:443", "[2402:4e00::]:443", "[2606:4700:4700::1111]:443"}
 }
 
 func (c Config) dnsPort() int {
@@ -87,7 +95,18 @@ func (c Config) validate() error {
 			return errors.New("expected IPv4:port for probe/DNS")
 		}
 	}
+	for _, s := range c.Probes6 {
+		a, e := netip.ParseAddrPort(s)
+		if e != nil || !a.Addr().Is6() || a.Port() == 0 {
+			return errors.New("expected [IPv6]:port for probes6")
+		}
+	}
 	return nil
+}
+
+func validGlobalIPv6(s string) bool {
+	ip, err := netip.ParseAddr(s)
+	return err == nil && ip.Is6() && !ip.Is4In6() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast()
 }
 func validName(s string) bool {
 	return !strings.EqualFold(strings.Join(strings.Fields(s), ""), "路由器WAN") && s != "" && utf8.ValidString(s) && utf8.RuneCountInString(s) <= 32 && strings.TrimSpace(s) == s && strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
@@ -193,6 +212,7 @@ type NodeInfo struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Online bool   `json:"online"`
+	IPv6   bool   `json:"ipv6"`
 	IP     string `json:"ip"`
 	Iface  string `json:"iface"`
 	Last   int64  `json:"last_seen"`
@@ -241,15 +261,18 @@ type hello struct {
 	Name   string   `json:"name"`
 	Public string   `json:"public"`
 	DNS    []string `json:"dns,omitempty"`
+	IPv6   string   `json:"ipv6,omitempty"`
 	Target string   `json:"target,omitempty"`
 }
 type offer struct {
-	Public  string `json:"public"`
-	Port    int    `json:"port"`
-	Subnet  string `json:"subnet"`
-	Address string `json:"address"`
-	Peer    string `json:"peer"`
-	MTU     int    `json:"mtu"`
+	Public   string `json:"public"`
+	Port     int    `json:"port"`
+	Subnet   string `json:"subnet"`
+	Address  string `json:"address"`
+	Peer     string `json:"peer"`
+	IPv6     string `json:"ipv6,omitempty"`
+	IPv6Peer string `json:"ipv6_peer,omitempty"`
+	MTU      int    `json:"mtu"`
 }
 type reply struct {
 	Error      string `json:"error,omitempty"`

@@ -24,6 +24,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.File;
 import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -295,10 +296,33 @@ public final class NodeService extends Service {
         }
     }
 
+    static String resolveIPv6Prefix(LinkProperties link) {
+        if (link == null) return "";
+        List<LinkAddress> addrs = link.getLinkAddresses();
+        if (addrs == null) return "";
+        for (LinkAddress addr : addrs) {
+            InetAddress ia = addr.getAddress();
+            if (!(ia instanceof Inet6Address)) continue;
+            if (ia.isLoopbackAddress() || ia.isLinkLocalAddress() || ia.isSiteLocalAddress() || ia.isMulticastAddress()) continue;
+            byte[] b = ia.getAddress();
+            if ((b[0] & 0xfe) == 0xfc) continue; // ULA fd00::/7
+            if (addr.getPrefixLength() > 64) continue;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 8; i += 2) {
+                if (i > 0) sb.append(':');
+                sb.append(String.format(java.util.Locale.US, "%x", ((b[i] & 0xff) << 8) | (b[i + 1] & 0xff)));
+            }
+            return sb.toString();
+        }
+        return "";
+    }
+
     private final class Access extends ConnectivityManager.NetworkCallback {
         final boolean isWifi;
         Network selected;
         String iface;
+        String iface6 = "";
+        String ipv6Prefix = "";
         List<String> dns = new ArrayList<>();
 
         Access(boolean local) { this.isWifi = local; }
@@ -306,14 +330,19 @@ public final class NodeService extends Service {
         @Override public void onLinkPropertiesChanged(Network net, LinkProperties link) {
             if (stopping || (selected != null && !selected.equals(net))) return;
             String name = isWifi ? link.getInterfaceName() : resolveIPv4Interface(link);
+            String name6 = isWifi ? "" : (link.getInterfaceName() == null ? "" : link.getInterfaceName());
+            String pfx6 = isWifi ? "" : resolveIPv6Prefix(link);
             boolean suitable = name != null && !name.isEmpty() && (!isWifi || onLan(link));
             List<String> resolvedDns = isWifi ? new ArrayList<>() : resolveIPv4Dns(link);
             if (selected != null) {
-                if (!suitable || !name.equals(iface)) {
+                boolean v6Changed = !isWifi && (!name6.equals(iface6) || !pfx6.equals(ipv6Prefix));
+                if (!suitable || !name.equals(iface) || v6Changed) {
                     selected = suitable ? net : null;
                     iface = suitable ? name : null;
+                    iface6 = suitable ? name6 : "";
+                    ipv6Prefix = suitable ? pfx6 : "";
                     dns = resolvedDns;
-                    reconnect("网络接口发生变化，正在自动重连…");
+                    reconnect("网络接口或 IPv6 前缀变化，正在自动重连…");
                     ready();
                 } else if (!isWifi && !resolvedDns.isEmpty()) {
                     dns = resolvedDns;
@@ -323,6 +352,8 @@ public final class NodeService extends Service {
             if (!suitable) return;
             selected = net;
             iface = name;
+            iface6 = name6;
+            ipv6Prefix = pfx6;
             dns = resolvedDns;
             ready();
         }
@@ -331,6 +362,8 @@ public final class NodeService extends Service {
             if (stopping || !net.equals(selected)) return;
             selected = null;
             iface = null;
+            iface6 = "";
+            ipv6Prefix = "";
             dns = new ArrayList<>();
             reconnect((isWifi ? "Wi-Fi" : "移动网络") + " 暂时断开，等待恢复并重连…");
         }
@@ -384,7 +417,7 @@ public final class NodeService extends Service {
         main.postDelayed(deadline, 60_000);
         detail = "等待 Root 授权和路由器确认…";
         updateNotification(detail);
-        final String lan = wifi.iface, uplink = cell.iface;
+        final String lan = wifi.iface, uplink = cell.iface, uplink6 = cell.iface6;
         final List<String> dnsList = new ArrayList<>(cell.dns);
         File binary = new File(getApplicationInfo().nativeLibraryDir, "libanywan.so");
         if (!binary.isFile()) {
@@ -401,6 +434,9 @@ public final class NodeService extends Service {
                     .put("credential", form.credential)
                     .put("lan", lan)
                     .put("uplink", uplink);
+                if (uplink6 != null && !uplink6.isEmpty()) {
+                    cfg.put("uplink6", uplink6);
+                }
                 if (!dnsList.isEmpty()) {
                     JSONArray arr = new JSONArray();
                     for (String s : dnsList) arr.put(s);

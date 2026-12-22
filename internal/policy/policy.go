@@ -6,13 +6,17 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"strings"
 )
 
 type Config struct {
-	Iface, Address, Peer, LAN, WAN, Subnet, Uplink, NodeIP string
-	MTU                                                    int
-	DNSPort, DNSUID                                        int
-	Android                                                bool
+	Iface, Address, Peer, LAN, WAN, Subnet, Uplink, Uplink6, NodeIP string
+	IPv6, IPv6Peer                                                  string
+	LAN6                                                            []string
+	MTU                                                             int
+	DNSPort, DNSUID                                                 int
+	IPv6Ready                                                       bool
+	Android                                                         bool
 }
 
 const (
@@ -40,6 +44,27 @@ func (c Config) validate(node bool) error {
 	}
 	if c.WAN != "" && (!validLink.MatchString(c.WAN) || c.WAN == c.LAN || c.WAN == c.Iface || c.WAN == "lo") {
 		return fmt.Errorf("invalid WAN device name")
+	}
+	if c.Uplink6 != "" && (!validLink.MatchString(c.Uplink6) || c.Uplink6 == c.LAN || c.Uplink6 == c.Iface || c.Uplink6 == "lo") {
+		return fmt.Errorf("invalid IPv6 uplink interface name")
+	}
+	if c.IPv6 != "" {
+		ip6, err := netip.ParseAddr(c.IPv6)
+		if err != nil || !ip6.Is6() || ip6.Is4In6() || !ip6.IsGlobalUnicast() || ip6.IsPrivate() || ip6.IsLinkLocalUnicast() {
+			return fmt.Errorf("invalid global IPv6 address %q", c.IPv6)
+		}
+	}
+	if c.IPv6Peer != "" {
+		p6, err := netip.ParseAddr(c.IPv6Peer)
+		if err != nil || !p6.Is6() || p6.Is4In6() || !p6.IsPrivate() {
+			return fmt.Errorf("invalid private IPv6 peer address %q", c.IPv6Peer)
+		}
+	}
+	for _, p := range c.LAN6 {
+		pf, err := netip.ParsePrefix(p)
+		if err != nil || !pf.Addr().Is6() || pf.Addr().Is4In6() {
+			return fmt.Errorf("invalid LAN IPv6 prefix %q", p)
+		}
 	}
 	if node && (!validLink.MatchString(c.Uplink) || c.Uplink == c.LAN || c.Uplink == c.Iface || c.Uplink == "lo") {
 		return fmt.Errorf("a distinct outbound network interface is required")
@@ -78,15 +103,19 @@ func (c Config) mark() uint32 { return markBase | uint32(c.index())<<16 }
 func guardScript(c Config) string {
 	// Even an idle interface can receive datagrams. Don't let the peer
 	// initiate connections to gateway services or unsolicited LAN traffic.
+	v6Reply := ""
+	if c.IPv6 != "" {
+		v6Reply = fmt.Sprintf("  iifname \"%[1]s\" ip6 daddr %[2]s ct direction reply ct state { established, related } accept\n", c.Iface, c.IPv6)
+	}
 	return fmt.Sprintf(`table inet anywan_guard_%[1]s {
  chain inbound {
   type filter hook prerouting priority -195; policy accept;
   iifname "%[1]s" ip daddr %[2]s ct direction reply ct state { established, related } accept
   iifname "%[1]s" ip daddr %[3]s ct direction reply ct state { established, related } ct mark & 0xffff0000 == 0x%08[4]x accept
-  iifname "%[1]s" drop
+%[5]s  iifname "%[1]s" drop
  }
 }
-`, c.Iface, c.Address, c.Subnet, c.mark())
+`, c.Iface, c.Address, c.Subnet, c.mark(), v6Reply)
 }
 
 func resetScript() string {
@@ -96,36 +125,94 @@ func resetScript() string {
  chain forward {
   type filter hook forward priority -2; policy accept;
   ct direction original ct mark & 0xff000000 == 0xa7000000 meta l4proto tcp reject with tcp reset
-  ct direction original ct mark & 0xff000000 == 0xa7000000 reject with icmp host-unreachable
+  ct direction original ct mark & 0xff000000 == 0xa7000000 meta nfproto ipv4 reject with icmp host-unreachable
+  ct direction original ct mark & 0xff000000 == 0xa7000000 meta nfproto ipv6 reject with icmpv6 type no-route
  }
 }
 `
 }
 
 // gatewayScript emits a single transaction to install policy classification,
-// stale-WAN connection reset rules, IPv6 guard, DNS redirect and fw4 exceptions.
-// Prerouting runs AFTER dstnat. Classification is limited to original-direction
-// LAN packets, never router-originated traffic.
+// stale-WAN connection reset rules, IPv6 forwarding/NAT66 (or reject fallback),
+// DNS redirect and fw4 exceptions. Prerouting runs AFTER dstnat.
 func gatewayScript(c Config) string {
+	dualStack := c.IPv6Ready && c.IPv6 != ""
 	skipNode := ""
 	skipNodeReply := ""
+	skipNodeOrig := ""
 	if c.NodeIP != "" {
 		skipNode = "ip saddr " + c.NodeIP + " return"
 		skipNodeReply = "ip daddr != " + c.NodeIP + " "
-	}
-	skipNodeOrig := ""
-	if c.NodeIP != "" {
 		skipNodeOrig = "ip saddr != " + c.NodeIP + " "
 	}
+
+	var classify strings.Builder
+	fmt.Fprintf(&classify, "  iifname != %q return\n", c.LAN)
+	classify.WriteString("  ct direction reply return\n")
+	classify.WriteString("  ct status dnat return\n")
+	classify.WriteString("  fib daddr type local return\n")
+	if dualStack {
+		// IPv4 selection (skip non-LAN, node itself, LAN/private destinations)
+		if c.NodeIP != "" {
+			fmt.Fprintf(&classify, "  meta nfproto ipv4 ip saddr %s return\n", c.NodeIP)
+		}
+		fmt.Fprintf(&classify, "  meta nfproto ipv4 ip saddr != %s return\n", c.Subnet)
+		fmt.Fprintf(&classify, "  meta nfproto ipv4 ip daddr %s return\n", c.Subnet)
+		classify.WriteString("  meta nfproto ipv4 ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return\n")
+		// IPv6 selection (only global unicast 2000::/3, skip LAN global prefixes)
+		classify.WriteString("  meta nfproto ipv6 ip6 daddr != 2000::/3 return\n")
+		if len(c.LAN6) > 0 {
+			fmt.Fprintf(&classify, "  meta nfproto ipv6 ip6 daddr { %s } return\n", strings.Join(c.LAN6, ", "))
+		}
+	} else {
+		classify.WriteString("  meta nfproto != ipv4 return\n")
+		fmt.Fprintf(&classify, "  ip saddr != %s return\n", c.Subnet)
+		if skipNode != "" {
+			classify.WriteString("  " + skipNode + "\n")
+		}
+		fmt.Fprintf(&classify, "  ip daddr %s return\n", c.Subnet)
+		classify.WriteString("  ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return\n")
+	}
+	fmt.Fprintf(&classify, "  ct state new ct mark set ct mark & 0x0000ffff | 0x%08x\n", c.mark())
+	fmt.Fprintf(&classify, "  ct mark & 0xffff0000 == 0x%08x meta mark set meta mark & 0x0000ffff | 0x%08x\n", c.mark(), c.mark())
+
 	staleWAN := ""
 	if c.WAN != "" {
-		staleWAN = fmt.Sprintf(`  iifname "%[1]s" oifname "%[2]s" %[3]sct direction original ct status != dnat ct mark & 0xffff0000 != 0x%08[4]x meta l4proto tcp reject with tcp reset
+		if dualStack {
+			staleWAN = fmt.Sprintf(`  iifname "%[1]s" oifname "%[2]s" %[3]sct direction original ct status != dnat ct mark & 0xffff0000 != 0x%08[4]x meta l4proto tcp reject with tcp reset
+  iifname "%[1]s" oifname "%[2]s" %[3]sct direction original ct status != dnat ct mark & 0xffff0000 != 0x%08[4]x meta nfproto ipv4 reject with icmp host-unreachable
+  iifname "%[2]s" oifname "%[1]s" %[5]sct direction reply ct status != dnat ct mark & 0xffff0000 != 0x%08[4]x meta l4proto tcp reject with tcp reset
+  iifname "%[1]s" oifname "%[2]s" ct direction original ct status != dnat ip6 daddr 2000::/3 ct mark & 0xffff0000 != 0x%08[4]x meta l4proto tcp reject with tcp reset
+  iifname "%[1]s" oifname "%[2]s" ct direction original ct status != dnat ip6 daddr 2000::/3 ct mark & 0xffff0000 != 0x%08[4]x reject with icmpv6 type no-route
+  iifname "%[2]s" oifname "%[1]s" ct direction reply ct status != dnat meta nfproto ipv6 ct mark & 0xffff0000 != 0x%08[4]x meta l4proto tcp reject with tcp reset
+`, c.LAN, c.WAN, skipNodeOrig, c.mark(), skipNodeReply)
+		} else {
+			staleWAN = fmt.Sprintf(`  iifname "%[1]s" oifname "%[2]s" %[3]sct direction original ct status != dnat ct mark & 0xffff0000 != 0x%08[4]x meta l4proto tcp reject with tcp reset
   iifname "%[1]s" oifname "%[2]s" %[3]sct direction original ct status != dnat ct mark & 0xffff0000 != 0x%08[4]x reject with icmp host-unreachable
   iifname "%[2]s" oifname "%[1]s" %[5]sct direction reply ct status != dnat ct mark & 0xffff0000 != 0x%08[4]x meta l4proto tcp reject with tcp reset
   iifname "%[1]s" oifname "%[2]s" ct direction original ct status != dnat ip6 daddr 2000::/3 meta l4proto tcp reject with tcp reset
   iifname "%[1]s" oifname "%[2]s" ct direction original ct status != dnat ip6 daddr 2000::/3 reject with icmpv6 type no-route
 `, c.LAN, c.WAN, skipNodeOrig, c.mark(), skipNodeReply)
+		}
 	}
+
+	v6Forward := ""
+	nat6Chain := ""
+	if dualStack {
+		mss6 := c.MTU - 60
+		v6Forward = fmt.Sprintf(`  oifname "%[1]s" meta nfproto ipv6 tcp flags & syn == syn tcp option maxseg size > %[2]d tcp option maxseg size set %[2]d
+  iifname "%[1]s" meta nfproto ipv6 tcp flags & syn == syn tcp option maxseg size > %[2]d tcp option maxseg size set %[2]d
+`, c.Iface, mss6)
+		nat6Chain = fmt.Sprintf(` chain nat6 {
+  type nat hook postrouting priority srcnat; policy accept;
+  oifname "%[1]s" meta nfproto ipv6 ip6 saddr != %[2]s ct mark & 0xffff0000 == 0x%08[3]x snat ip6 to %[2]s
+ }
+`, c.Iface, c.IPv6, c.mark())
+	} else {
+		v6Forward = fmt.Sprintf(`  iifname "%[1]s" ip6 daddr 2000::/3 ct direction original ct state new reject with icmpv6 type no-route
+`, c.LAN)
+	}
+
 	dnsChain := ""
 	if c.DNSPort > 0 && c.DNSUID > 0 {
 		dnsChain = fmt.Sprintf(` chain dns_out {
@@ -138,26 +225,14 @@ func gatewayScript(c Config) string {
 	return fmt.Sprintf(`table inet anywan_active {
  chain classify {
   type filter hook prerouting priority -90; policy accept;
-  iifname != "%[1]s" return
-  meta nfproto != ipv4 return
-  ip saddr != %[2]s return
-  %[6]s
-  ct direction reply return
-  ct status dnat return
-  ip daddr %[2]s return
-  ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } return
-  fib daddr type local return
-  ct state new ct mark set ct mark & 0x0000ffff | 0x%08[3]x
-  ct mark & 0xffff0000 == 0x%08[3]x meta mark set meta mark & 0x0000ffff | 0x%08[3]x
- }
+%[6]s }
  chain forward {
   type filter hook forward priority -2; policy accept;
-%[8]s  iifname "%[1]s" ip6 daddr 2000::/3 ct direction original ct state new reject with icmpv6 type no-route
-  oifname "%[4]s" tcp flags & syn == syn tcp option maxseg size > %[5]d tcp option maxseg size set %[5]d
-  iifname "%[4]s" tcp flags & syn == syn tcp option maxseg size > %[5]d tcp option maxseg size set %[5]d
+%[8]s%[9]s  oifname "%[4]s" meta nfproto ipv4 tcp flags & syn == syn tcp option maxseg size > %[5]d tcp option maxseg size set %[5]d
+  iifname "%[4]s" meta nfproto ipv4 tcp flags & syn == syn tcp option maxseg size > %[5]d tcp option maxseg size set %[5]d
  }
-%[7]s}
+%[10]s%[7]s}
 insert rule inet fw4 forward iifname "%[1]s" oifname "%[4]s" ct mark & 0xffff0000 == 0x%08[3]x counter accept comment "anywan-out"
 insert rule inet fw4 forward iifname "%[4]s" oifname "%[1]s" ct direction reply ct state { established, related } counter accept comment "anywan-in"
-`, c.LAN, c.Subnet, c.mark(), c.Iface, c.MTU-40, skipNode, dnsChain, staleWAN)
+`, c.LAN, c.Subnet, c.mark(), c.Iface, c.MTU-40, classify.String(), dnsChain, staleWAN, v6Forward, nat6Chain)
 }

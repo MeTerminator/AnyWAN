@@ -44,6 +44,7 @@ type gateway struct {
 	healthy                            func(policy.Config) error
 	repair                             func(policy.Config) error
 	probe                              func(policy.Config) bool
+	probe6                             func(policy.Config) bool
 	flushDNS                           func()
 }
 
@@ -63,6 +64,7 @@ func newGateway(c Config) *gateway {
 	}
 	g.open = g.prepare
 	g.probe = g.check
+	g.probe6 = g.check6
 	return g
 }
 func (g *gateway) prepare(r record, h hello, ip string) (*link, error) {
@@ -82,8 +84,14 @@ func (g *gateway) prepare(r record, h hello, ip string) (*link, error) {
 		DNSPort: g.cfg.dnsPort(),
 		DNSUID:  g.dnsUID,
 	}
+	allowed := []string{"0.0.0.0/0"}
+	if validGlobalIPv6(h.IPv6) {
+		pc.IPv6 = h.IPv6
+		pc.IPv6Peer = fmt.Sprintf("fd77:231:%d::2", r.Slot)
+		allowed = append(allowed, "::/0")
+	}
 	port := portBase + r.Slot
-	d, e := tunnel.Open(tunnel.Config{Name: pc.Iface, Keys: k, Peer: h.Public, Port: port, Allowed: []string{"0.0.0.0/0"}, MTU: pc.MTU, LAN: pc.LAN})
+	d, e := tunnel.Open(tunnel.Config{Name: pc.Iface, Keys: k, Peer: h.Public, Port: port, Allowed: allowed, MTU: pc.MTU, LAN: pc.LAN})
 	if e != nil {
 		return nil, e
 	}
@@ -91,7 +99,20 @@ func (g *gateway) prepare(r record, h hello, ip string) (*link, error) {
 		d.Close()
 		return nil, e
 	}
-	return &link{pc: pc, offer: offer{Public: k.Public, Port: port, Subnet: pc.Subnet, Address: pc.Peer, Peer: pc.Address, MTU: pc.MTU}, close: func() { d.Close(); policy.Unprepare(pc) }}, nil
+	return &link{
+		pc: pc,
+		offer: offer{
+			Public:   k.Public,
+			Port:     port,
+			Subnet:   pc.Subnet,
+			Address:  pc.Peer,
+			Peer:     pc.Address,
+			IPv6:     pc.IPv6,
+			IPv6Peer: pc.IPv6Peer,
+			MTU:      pc.MTU,
+		},
+		close: func() { d.Close(); policy.Unprepare(pc) },
+	}, nil
 }
 func (g *gateway) check(pc policy.Config) bool {
 	d := net.Dialer{Timeout: 2300 * time.Millisecond, LocalAddr: &net.TCPAddr{IP: net.ParseIP(pc.Address)}, Control: tunnel.Control(pc.Iface)}
@@ -108,6 +129,31 @@ func (g *gateway) check(pc policy.Config) bool {
 		}()
 	}
 	for range g.cfg.Probes {
+		if <-ch {
+			return true
+		}
+	}
+	return false
+}
+func (g *gateway) check6(pc policy.Config) bool {
+	if pc.IPv6 == "" {
+		return false
+	}
+	probes := g.cfg.probes6()
+	d := net.Dialer{Timeout: 2300 * time.Millisecond, LocalAddr: &net.TCPAddr{IP: net.ParseIP(pc.IPv6)}, Control: tunnel.Control(pc.Iface)}
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	ch := make(chan bool, len(probes))
+	for _, a := range probes {
+		go func() {
+			c, e := d.DialContext(ctx, "tcp6", a)
+			if e == nil {
+				c.Close()
+			}
+			ch <- e == nil
+		}()
+	}
+	for range probes {
 		if <-ch {
 			return true
 		}
@@ -294,6 +340,7 @@ func (g *gateway) statusLocked() Status {
 		if l := g.links[k]; l != nil {
 			n.IP = l.ip
 			n.Online = l.ready && g.now().Sub(l.last) < lease
+			n.IPv6 = n.Online && l.pc.IPv6Ready
 		}
 		s.Nodes = append(s.Nodes, n)
 	}
@@ -463,6 +510,10 @@ func (g *gateway) tick() {
 		l.checking = true
 		go func() {
 			ok := g.probe(l.pc)
+			ok6 := false
+			if ok && l.pc.IPv6 != "" && g.probe6 != nil {
+				ok6 = g.probe6(l.pc)
+			}
 			g.Lock()
 			defer g.Unlock()
 			if g.links[k] != l {
@@ -470,13 +521,24 @@ func (g *gateway) tick() {
 			}
 			l.checking = false
 			if ok {
+				prev6 := l.pc.IPv6Ready
+				l.pc.IPv6Ready = ok6
 				l.ready = true
 				l.failures = 0
+				if g.active == k && prev6 != ok6 {
+					if g.repair != nil {
+						_ = g.repair(l.pc)
+					}
+					if g.flushDNS != nil {
+						g.flushDNS()
+					}
+				}
 				return
 			}
 			l.failures++
 			if l.failures >= 2 {
 				l.ready = false
+				l.pc.IPv6Ready = false
 				if g.active == k {
 					g.wan("出口探测失败，已恢复 WAN")
 				}

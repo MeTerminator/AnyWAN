@@ -41,7 +41,21 @@ func Prepare(c Config) (err error) {
 	}
 	r := routingRule(ruleProbe, c.table(), "lo")
 	_, r.Src, _ = net.ParseCIDR(c.Address + "/32")
-	return addRule(r)
+	if err = addRule(r); err != nil {
+		return err
+	}
+	if c.IPv6 != "" {
+		r6 := route6(c.table(), index, "::/0")
+		if err = addRoute(r6); err != nil {
+			return err
+		}
+		rule6 := routingRule6(ruleProbe, c.table(), "lo")
+		_, rule6.Src, _ = net.ParseCIDR(c.IPv6 + "/128")
+		if err = addRule(rule6); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func Unprepare(c Config) error {
@@ -49,7 +63,8 @@ func Unprepare(c Config) error {
 		return err
 	}
 	routeErr := removePolicy(func(p, t int) bool { return t == c.table() && (p == ruleProbe || p == ruleLAN) }, func(t int) bool { return t == c.table() })
-	return errors.Join(routeErr, deleteGuards(c.Iface))
+	route6Err := removePolicy6(func(p, t int) bool { return t == c.table() && (p == ruleProbe || p == ruleLAN) }, func(t int) bool { return t == c.table() })
+	return errors.Join(routeErr, route6Err, deleteGuards(c.Iface))
 }
 
 func Activate(c Config) error {
@@ -75,6 +90,9 @@ func Activate(c Config) error {
 			return err
 		}
 	}
+	if c.IPv6Ready && len(c.LAN6) == 0 {
+		c.LAN6 = lanGlobalIPv6Prefixes(c.LAN)
+	}
 	// The administrator switches via Deactivate -> Activate. Firewall
 	// classification and BOTH fw4 exceptions commit as one nft transaction.
 	mask := markMask
@@ -84,7 +102,19 @@ func Activate(c Config) error {
 	if err = addRule(r); err != nil {
 		return err
 	}
+	var r6 *nl.Rule
+	if c.IPv6Ready && c.IPv6 != "" {
+		r6 = routingRule6(ruleLAN, c.table(), c.LAN)
+		r6.Mark = c.mark()
+		r6.Mask = &mask
+		if err = addRule(r6); err != nil {
+			return errors.Join(err, nl.RuleDel(r))
+		}
+	}
 	if err = nft(gatewayScript(c)); err != nil {
+		if r6 != nil {
+			err = errors.Join(err, nl.RuleDel(r6))
+		}
 		return errors.Join(err, nl.RuleDel(r))
 	}
 	return nil
@@ -120,12 +150,33 @@ func Healthy(c Config) error {
 	if err != nil {
 		return err
 	}
+	found4 := false
 	for _, r := range rules {
 		if r.Priority == ruleLAN && r.Table == c.table() && r.IifName == c.LAN && r.Mark == c.mark() && r.Mask != nil && *r.Mask == markMask {
-			return nil
+			found4 = true
+			break
 		}
 	}
-	return errors.New("missing AnyWAN routing policy")
+	if !found4 {
+		return errors.New("missing AnyWAN routing policy")
+	}
+	if c.IPv6Ready && c.IPv6 != "" {
+		rules6, err := nl.RuleList(nl.FAMILY_V6)
+		if err != nil {
+			return err
+		}
+		found6 := false
+		for _, r := range rules6 {
+			if r.Priority == ruleLAN && r.Table == c.table() && r.IifName == c.LAN && r.Mark == c.mark() && r.Mask != nil && *r.Mask == markMask {
+				found6 = true
+				break
+			}
+		}
+		if !found6 {
+			return errors.New("missing AnyWAN IPv6 routing policy")
+		}
+	}
+	return nil
 }
 
 // Repair restores guard/active nftables rules and policy routing after an
@@ -186,7 +237,11 @@ func Deactivate() error {
 			result = errors.Join(result, nft(script.String()))
 		}
 	}
-	return errors.Join(result, removePolicy(func(p, t int) bool { return p == ruleLAN && gatewayTable(t) }, nil))
+	return errors.Join(
+		result,
+		removePolicy(func(p, t int) bool { return p == ruleLAN && gatewayTable(t) }, nil),
+		removePolicy6(func(p, t int) bool { return p == ruleLAN && gatewayTable(t) }, nil),
+	)
 }
 
 func deleteGuards(iface string) error {
@@ -210,7 +265,8 @@ func Cleanup() error {
 	if tables, terr := tableList(); terr == nil && tables["anywan_reset"] {
 		err = errors.Join(err, nft("delete table inet anywan_reset\n"))
 	}
-	return errors.Join(err, deleteGuards(""), removePolicy(func(p, t int) bool {
-		return p == ruleProbe && gatewayTable(t)
-	}, gatewayTable))
+	return errors.Join(err, deleteGuards(""),
+		removePolicy(func(p, t int) bool { return p == ruleProbe && gatewayTable(t) }, gatewayTable),
+		removePolicy6(func(p, t int) bool { return p == ruleProbe && gatewayTable(t) }, gatewayTable),
+	)
 }
