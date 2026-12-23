@@ -204,9 +204,9 @@ public final class NodeService extends Service {
             PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, NodeService.class).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE);
-        String title = phase == Phase.FORWARDING ? "AnyWAN · 正在转发家庭流量"
-            : phase == Phase.STANDBY ? "AnyWAN · 已连接（未转发）"
-            : "AnyWAN · 正在连接";
+        String title = phase == Phase.FORWARDING ? "AnyWAN 正在转发家庭流量"
+            : phase == Phase.STANDBY ? "AnyWAN 已连接"
+            : "AnyWAN 正在连接";
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.status)
             .setContentTitle(title)
