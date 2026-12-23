@@ -309,3 +309,60 @@ func TestUpdateProxyPersistenceAndValidation(t *testing.T) {
 		t.Fatalf("expected proxy disabled: %+v", g.status())
 	}
 }
+
+func TestImmediateProbeAndNonBlockingIPv6(t *testing.T) {
+	g := fixture(t)
+	tok := invite(t, g)
+	k, _ := tunnel.Generate()
+	g.open = func(r record, h hello, ip string) (*link, error) {
+		return &link{close: func() {}, pc: policy.Config{NodeIP: ip, IPv6: "2408:8000:1234:5678:a701::1"}}, nil
+	}
+	v4Done := make(chan struct{}, 1)
+	v6Release := make(chan struct{})
+	g.probe = func(policy.Config) bool {
+		v4Done <- struct{}{}
+		return true
+	}
+	g.probe6 = func(policy.Config) bool {
+		<-v6Release
+		return true
+	}
+	if _, err := g.request("register", tok, "192.168.1.101", hello{Name: "FastNode", Public: k.Public, IPv6: "2408:8000:1234:5678:a701::1"}); err != nil {
+		t.Fatal(err)
+	}
+	id := g.status().Nodes[0].ID
+	// First heartbeat while !ready must trigger probe immediately without calling tick().
+	if _, err := g.request("heartbeat", tok, "192.168.1.101", hello{Name: "FastNode", Public: k.Public}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-v4Done:
+	case <-time.After(1 * time.Second):
+		t.Fatal("heartbeat did not trigger immediate IPv4 probe")
+	}
+	// IPv4 readiness must flip to true even while IPv6 probe is still blocked.
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if g.status().Nodes[0].Online {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !g.status().Nodes[0].Online {
+		t.Fatal("slow IPv6 probe blocked IPv4 readiness")
+	}
+	if g.status().Nodes[0].IPv6 {
+		t.Fatal("IPv6 should not be ready before probe6 completes")
+	}
+	close(v6Release)
+	deadline = time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if g.status().Nodes[0].IPv6 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !g.status().Nodes[0].IPv6 || g.active != "wan" || g.links[id].pc.IPv6Ready != true {
+		t.Fatal("expected IPv6Ready after probe6 completes")
+	}
+}

@@ -56,6 +56,25 @@ final class DeviceStore {
         return kg.generateKey();
     }
 
+    boolean isPaired() {
+        return prefs.getString("box", null) != null && prefs.getString("iv", null) != null;
+    }
+
+    NodeForm readProfile() {
+        String gateway = prefs.getString("gateway", "192.168.1.1");
+        String name = prefs.getString("name", "");
+        if (name == null || name.isEmpty()) name = defaultDeviceName();
+        return new NodeForm(name, gateway, "");
+    }
+
+    void updateProfile(String newName, String newGateway) throws Exception {
+        NodeForm current = read();
+        if (current.credential.isEmpty()) {
+            throw new IllegalStateException("Not paired");
+        }
+        save(new NodeForm(newName, newGateway, current.credential));
+    }
+
     void save(NodeForm f) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreate());

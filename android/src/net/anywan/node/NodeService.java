@@ -54,7 +54,13 @@ public final class NodeService extends Service {
     static String notice = "";
     static boolean switching = false;
     static volatile long downBps = 0, upBps = 0, downTotal = 0, upTotal = 0;
+    static volatile Runnable listener;
     private long lastNotifyStats = 0;
+
+    private void notifyUi() {
+        Runnable cb = listener;
+        if (cb != null) main.post(cb);
+    }
 
     static boolean busy() {
         return phase == Phase.CONNECTING || phase == Phase.STANDBY || phase == Phase.FORWARDING;
@@ -118,6 +124,7 @@ public final class NodeService extends Service {
         activeExit = "wan";
         detail = "正在检查 Wi-Fi 和移动网络…";
         startForeground(NOTICE, notice(detail));
+        notifyUi();
         acquireLocks();
         try {
             form = new DeviceStore(this).read();
@@ -152,6 +159,7 @@ public final class NodeService extends Service {
                     switching = false;
                     main.removeCallbacks(clearSwitch);
                     notice = "指令发送失败，请稍后重试。";
+                    notifyUi();
                 });
             }
         });
@@ -387,6 +395,7 @@ public final class NodeService extends Service {
         upTotal = 0;
         detail = message;
         updateNotification(detail);
+        notifyUi();
         main.removeCallbacks(deadline);
         main.postDelayed(deadline, 60_000);
     }
@@ -417,6 +426,7 @@ public final class NodeService extends Service {
         main.postDelayed(deadline, 60_000);
         detail = "等待 Root 授权和路由器确认…";
         updateNotification(detail);
+        notifyUi();
         final String lan = wifi.iface, uplink = cell.iface, uplink6 = cell.iface6;
         final List<String> dnsList = new ArrayList<>(cell.dns);
         File binary = new File(getApplicationInfo().nativeLibraryDir, "libanywan.so");
@@ -474,6 +484,7 @@ public final class NodeService extends Service {
                         + NodeForm.formatSpeed(upBps) + " · 已转发 "
                         + NodeForm.formatBytes(downTotal + upTotal));
                 }
+                notifyUi();
                 return;
             }
             String exit = obj.optString("active_exit", "");
@@ -489,6 +500,7 @@ public final class NodeService extends Service {
                 } else {
                     notice = "切换失败，请稍后重试。";
                 }
+                notifyUi();
                 return;
             }
             if (state.equals("error")) {
@@ -512,6 +524,7 @@ public final class NodeService extends Service {
                 phase = Phase.FORWARDING;
                 detail = "家庭网络流量和 DNS 正在经由本机出网。";
                 updateNotification(detail);
+                notifyUi();
             } else if (state.equals("standby") || state.equals("online")) {
                 main.removeCallbacks(deadline);
                 switching = false;
@@ -525,6 +538,7 @@ public final class NodeService extends Service {
                     detail = "已连接路由器，当前仍走宽带；点击下方按钮切到本机出网。";
                 }
                 updateNotification(detail);
+                notifyUi();
             } else if (state.equals("starting")) {
                 if (phase == Phase.FORWARDING || phase == Phase.STANDBY) {
                     main.postDelayed(deadline, 60_000);
@@ -535,6 +549,7 @@ public final class NodeService extends Service {
                     : stage.equals("接口已提供，等待网关连通性检测") ? "已提交出口，等待连通性检查…"
                     : "正在向路由器注册出口…";
                 updateNotification(detail);
+                notifyUi();
             }
         } catch (org.json.JSONException ignored) {}
     }
@@ -570,6 +585,7 @@ public final class NodeService extends Service {
         }
         if (phase != Phase.ERROR) reset();
         else { downBps = 0; upBps = 0; }
+        notifyUi();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }

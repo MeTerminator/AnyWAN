@@ -44,6 +44,8 @@ public final class OfflineTest {
         check(NodeForm.formatBytes(38 * 1024 * 1024 + 410 * 1024).equals("38.4 MB"), "format large MB");
         check(NodeForm.formatBytes(1288490188L).equals("1.20 GB"), "format GB");
         check(NodeForm.formatSpeed(2048).equals("2.0 KB/s"), "format speed");
+        NodeForm profileOnly = new NodeForm("My Phone", "192.168.1.1", "");
+        check(profileOnly.nameError() == null && profileOnly.gatewayError() == null && profileOnly.credentialError() != null, "profile validation independent of credential");
         byte[] first = {10, 0, 0, 1}, second = {10, 0, 0, (byte) 135};
         check(NodeForm.sameLan(first, second, 24), "same Wi-Fi subnet");
         check(!NodeForm.sameLan(first, second, 25), "different subnet");

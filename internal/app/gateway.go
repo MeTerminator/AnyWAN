@@ -17,14 +17,15 @@ import (
 // Only the local administrator handler can switch to arbitrary exits or revoke
 // devices. Paired nodes may switch only between themselves ("self") and WAN.
 type link struct {
-	offer           offer
-	pub, ip         string
-	dns             []string
-	pc              policy.Config
-	last            time.Time
-	ready, checking bool
-	failures        int
-	close           func()
+	offer                offer
+	pub, ip              string
+	dns                  []string
+	pc                   policy.Config
+	last, lastProbe      time.Time
+	ready, checking      bool
+	checking6            bool
+	failures             int
+	close                func()
 }
 type gateway struct {
 	sync.Mutex
@@ -237,6 +238,9 @@ func (g *gateway) request(path, token, ip string, h hello) (reply, error) {
 		}
 		if dns := validateIPv4AddrPorts(h.DNS, 4); len(dns) > 0 {
 			l.dns = dns
+		}
+		if !l.ready {
+			g.startProbeLocked(key, l)
 		}
 	case "switch":
 		if l == nil {
@@ -487,6 +491,60 @@ func (g *gateway) revoke(k string) error {
 	}
 	return nil
 }
+func (g *gateway) startProbeLocked(k string, l *link) {
+	now := g.now()
+	if !l.checking && (l.ready || l.lastProbe.IsZero() || now.Sub(l.lastProbe) >= time.Second) {
+		l.checking = true
+		l.lastProbe = now
+		pc := l.pc
+		go func() {
+			ok := g.probe(pc)
+			g.Lock()
+			defer g.Unlock()
+			if g.links[k] != l {
+				return
+			}
+			l.checking = false
+			if ok {
+				l.ready = true
+				l.failures = 0
+				return
+			}
+			l.failures++
+			if l.failures >= 2 {
+				l.ready = false
+				l.pc.IPv6Ready = false
+				if g.active == k {
+					g.wan("出口探测失败，已恢复 WAN")
+				}
+			}
+		}()
+	}
+	if l.pc.IPv6 != "" && g.probe6 != nil && !l.checking6 {
+		l.checking6 = true
+		pc6 := l.pc
+		go func() {
+			ok6 := g.probe6(pc6)
+			g.Lock()
+			defer g.Unlock()
+			if g.links[k] != l {
+				return
+			}
+			l.checking6 = false
+			prev6 := l.pc.IPv6Ready
+			l.pc.IPv6Ready = ok6
+			if g.active == k && l.ready && prev6 != ok6 {
+				if g.repair != nil {
+					_ = g.repair(l.pc)
+				}
+				if g.flushDNS != nil {
+					g.flushDNS()
+				}
+			}
+		}()
+	}
+}
+
 func (g *gateway) tick() {
 	g.Lock()
 	defer g.Unlock()
@@ -504,46 +562,7 @@ func (g *gateway) tick() {
 				}
 			}
 		}
-		if l.checking {
-			continue
-		}
-		l.checking = true
-		go func() {
-			ok := g.probe(l.pc)
-			ok6 := false
-			if ok && l.pc.IPv6 != "" && g.probe6 != nil {
-				ok6 = g.probe6(l.pc)
-			}
-			g.Lock()
-			defer g.Unlock()
-			if g.links[k] != l {
-				return
-			}
-			l.checking = false
-			if ok {
-				prev6 := l.pc.IPv6Ready
-				l.pc.IPv6Ready = ok6
-				l.ready = true
-				l.failures = 0
-				if g.active == k && prev6 != ok6 {
-					if g.repair != nil {
-						_ = g.repair(l.pc)
-					}
-					if g.flushDNS != nil {
-						g.flushDNS()
-					}
-				}
-				return
-			}
-			l.failures++
-			if l.failures >= 2 {
-				l.ready = false
-				l.pc.IPv6Ready = false
-				if g.active == k {
-					g.wan("出口探测失败，已恢复 WAN")
-				}
-			}
-		}()
+		g.startProbeLocked(k, l)
 	}
 }
 func (g *gateway) close() {

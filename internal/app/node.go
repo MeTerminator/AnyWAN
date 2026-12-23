@@ -154,8 +154,16 @@ func RunNode(ctx context.Context, n NodeConfig, cmds <-chan string, status func(
 	}
 	defer policy.StopNode(pc)
 	defer leave()
-	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
+	startedAt := time.Now()
+	online := a.Online
+	nextHB := func() time.Duration {
+		if !online && time.Since(startedAt) < 15*time.Second {
+			return 400 * time.Millisecond
+		}
+		return 3 * time.Second
+	}
+	hbTimer := time.NewTimer(0)
+	defer hbTimer.Stop()
 	statsTicker := time.NewTicker(1 * time.Second)
 	defer statsTicker.Stop()
 	prevRX, prevTX, hasPrev := readIfaceBytes(pc.Iface)
@@ -164,6 +172,7 @@ func RunNode(ctx context.Context, n NodeConfig, cmds <-chan string, status func(
 	last := time.Now()
 	state := ""
 	emit := func(r reply) {
+		online = r.Online
 		exit := r.ActiveExit
 		if exit == "" {
 			if r.Active {
@@ -241,18 +250,21 @@ func RunNode(ctx context.Context, n NodeConfig, cmds <-chan string, status func(
 			upBps := uint64(float64(rx-prevRX) / dt)
 			prevRX, prevTX, prevTime = rx, tx, now
 			onStats(downBps, upBps, tx-baseTX, rx-baseRX)
-		case <-ticker.C:
+		case <-hbTimer.C:
 			r, e := s.post(ctx, "heartbeat", "")
 			if e != nil {
 				if r.Error != "" || time.Since(last) > lease {
 					return e
 				}
+				online = false
 				status("starting", "", "正在等待网关响应")
 				state = ""
+				hbTimer.Reset(nextHB())
 				continue
 			}
 			last = time.Now()
 			emit(r)
+			hbTimer.Reset(nextHB())
 		}
 	}
 }
