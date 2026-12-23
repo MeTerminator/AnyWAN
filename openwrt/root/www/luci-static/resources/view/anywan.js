@@ -154,7 +154,7 @@ return view.extend({
 
         const exitsSectionChildren = [
             text('h3', {}, '可用出口与已配对设备'),
-            text('div', {class: 'cbi-section-descr'}, '设备上线后默认保持待命，不会自动接管网络。可在路由器后台或已配对设备端切至本机 / 恢复 WAN；设备掉线时自动恢复 WAN。'),
+            text('div', {class: 'cbi-section-descr'}, '可在路由器后台或已配对设备端切至本机 / 恢复 WAN；设备掉线时自动恢复 WAN。'),
             exitsTable
         ];
         if (canWrite) {

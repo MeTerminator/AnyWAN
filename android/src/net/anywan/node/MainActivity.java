@@ -130,7 +130,7 @@ public final class MainActivity extends Activity {
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 16);
         token.setSaveEnabled(false);
         token.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        add(loginForm, label("在路由器的 AnyWAN 后台获取。凭据加密保存在本机，配对后不可查看或编辑。", 13, MUTED, false), 9);
+        add(loginForm, label("在路由器的 AnyWAN 后台获取。", 13, MUTED, false), 9);
 
         primary = button("配对并连接", WHITE, TEAL);
         primary.setOnClickListener(v -> onPrimary());
@@ -141,7 +141,7 @@ public final class MainActivity extends Activity {
         secondary.setVisibility(View.GONE);
         add(column, secondary, 10);
 
-        footerHint = label("连接后默认不会接管网络。本机只能切换到「本机出网」或「宽带」，无法切换其他设备。", 13, MUTED, false);
+        footerHint = label("", 13, MUTED, false);
         add(column, footerHint, 14);
 
         // Initialize state without ever placing a stored credential back into the UI.
@@ -179,8 +179,8 @@ public final class MainActivity extends Activity {
         box.setPadding(dp(22), dp(12), dp(22), dp(4));
 
         TextView note = label(
-            busy ? "已配对 · 凭据已加密保存，不可查看或编辑。\n请先断开当前连接，再修改配置或清除配对。"
-                 : "已配对 · 凭据已加密保存，不可查看或编辑。",
+            busy ? "已配对\n请先断开当前连接，再修改配置或清除配对。"
+                 : "已配对",
             13, busy ? RED : MUTED, false);
         add(box, note, 0);
 
@@ -376,7 +376,8 @@ public final class MainActivity extends Activity {
             headline.setText("配对路由器");
             primary.setText("配对并连接");
             primary.setBackground(ripple(TEAL));
-            footerHint.setText("首次启用需要 Root 授权。配对后可点击右上角用户图标修改设备名、网关地址或清除配对。");
+            footerHint.setText("首次启用需要 Root 授权。");
+            footerHint.setVisibility(View.VISIBLE);
             return;
         }
 
@@ -418,7 +419,7 @@ public final class MainActivity extends Activity {
         banner.setBackground(box(bg, 20, 0));
         caption.setTextColor(error ? 0xffffd4c9 : forwarding ? 0xffa6e6ce : standby ? 0xffbce0fb : 0xffb9d6d3);
         caption.setText(forwarding ? "●   正在转发"
-            : standby ? "●   已连接 · 待命"
+            : standby ? "●   已连接"
             : connecting ? "●   正在连接"
             : error ? "●   连接异常" : "●   未连接");
         headline.setText(forwarding ? "本机流量出网中"
@@ -447,7 +448,8 @@ public final class MainActivity extends Activity {
 
         secondary.setVisibility((standby || forwarding) ? View.VISIBLE : View.GONE);
         secondary.setText(forwarding ? "停止并断开" : "断开连接");
-        footerHint.setText("连接后默认不会接管网络。本机只能切换到「本机出网」或「宽带」，无法切换其他设备。");
+        footerHint.setText("");
+        footerHint.setVisibility(View.GONE);
     }
 
     private LinearLayout panel(int color) {

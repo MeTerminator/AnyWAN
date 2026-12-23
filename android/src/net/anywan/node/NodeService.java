@@ -535,7 +535,7 @@ public final class NodeService extends Service {
                 if ("other".equals(activeExit)) {
                     detail = "已连接，当前由局域网其他设备出网；可切换到本机或宽带。";
                 } else {
-                    detail = "已连接路由器，当前仍走宽带；点击下方按钮切到本机出网。";
+                    detail = "已连接路由器，点击下方按钮切到本机出网。";
                 }
                 updateNotification(detail);
                 notifyUi();
