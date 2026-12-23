@@ -366,3 +366,75 @@ func TestImmediateProbeAndNonBlockingIPv6(t *testing.T) {
 		t.Fatal("expected IPv6Ready after probe6 completes")
 	}
 }
+
+func TestIPv6ProbeHysteresis(t *testing.T) {
+	g := fixture(t)
+	tok := invite(t, g)
+	k, _ := tunnel.Generate()
+	g.open = func(r record, h hello, ip string) (*link, error) {
+		return &link{close: func() {}, pc: policy.Config{NodeIP: ip, IPv6: "2408:8000:1234:5678:a701::1"}}, nil
+	}
+	v6Result := false
+	g.probe = func(policy.Config) bool { return true }
+	g.probe6 = func(policy.Config) bool { return v6Result }
+	repaired := 0
+	flushed := 0
+	g.repair = func(policy.Config) error { repaired++; return nil }
+	g.flushDNS = func() { flushed++ }
+
+	if _, err := g.request("register", tok, "192.168.1.101", hello{Name: "V6Node", Public: k.Public, IPv6: "2408:8000:1234:5678:a701::1"}); err != nil {
+		t.Fatal(err)
+	}
+	id := g.status().Nodes[0].ID
+	g.Lock()
+	g.links[id].ready = true
+	g.links[id].pc.IPv6Ready = true
+	g.active = id
+	g.Unlock()
+
+	runProbe6 := func() {
+		t.Helper()
+		g.Lock()
+		g.startProbeLocked(id, g.links[id])
+		g.Unlock()
+		deadline := time.Now().Add(1 * time.Second)
+		for time.Now().Before(deadline) {
+			g.Lock()
+			busy := g.links[id].checking6
+			g.Unlock()
+			if !busy {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("probe6 timed out")
+	}
+
+	// Single IPv6 failure must NOT flip IPv6Ready or trigger repair.
+	runProbe6()
+	g.Lock()
+	if !g.links[id].pc.IPv6Ready || g.links[id].failures6 != 1 || repaired != 0 || flushed != 0 {
+		g.Unlock()
+		t.Fatalf("single IPv6 failure should keep IPv6Ready=true without repair (repaired=%d flushed=%d)", repaired, flushed)
+	}
+	g.Unlock()
+
+	// Second consecutive IPv6 failure drops IPv6Ready and triggers repair + DNS flush.
+	runProbe6()
+	g.Lock()
+	if g.links[id].pc.IPv6Ready || g.links[id].failures6 != 2 || repaired != 1 || flushed != 1 {
+		g.Unlock()
+		t.Fatalf("second IPv6 failure should drop IPv6Ready and trigger repair (repaired=%d flushed=%d)", repaired, flushed)
+	}
+	g.Unlock()
+
+	// Recovery resets failures6 and triggers repair + DNS flush.
+	v6Result = true
+	runProbe6()
+	g.Lock()
+	if !g.links[id].pc.IPv6Ready || g.links[id].failures6 != 0 || repaired != 2 || flushed != 2 {
+		g.Unlock()
+		t.Fatalf("IPv6 recovery should restore IPv6Ready and reset failures6 (repaired=%d flushed=%d)", repaired, flushed)
+	}
+	g.Unlock()
+}

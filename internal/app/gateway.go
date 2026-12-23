@@ -24,7 +24,7 @@ type link struct {
 	last, lastProbe      time.Time
 	ready, checking      bool
 	checking6            bool
-	failures             int
+	failures, failures6  int
 	close                func()
 }
 type gateway struct {
@@ -513,6 +513,7 @@ func (g *gateway) startProbeLocked(k string, l *link) {
 			l.failures++
 			if l.failures >= 2 {
 				l.ready = false
+				l.failures6 = 0
 				l.pc.IPv6Ready = false
 				if g.active == k {
 					g.wan("出口探测失败，已恢复 WAN")
@@ -532,8 +533,16 @@ func (g *gateway) startProbeLocked(k string, l *link) {
 			}
 			l.checking6 = false
 			prev6 := l.pc.IPv6Ready
-			l.pc.IPv6Ready = ok6
-			if g.active == k && l.ready && prev6 != ok6 {
+			if ok6 {
+				l.failures6 = 0
+				l.pc.IPv6Ready = true
+			} else {
+				l.failures6++
+				if l.failures6 >= 2 {
+					l.pc.IPv6Ready = false
+				}
+			}
+			if g.active == k && l.ready && prev6 != l.pc.IPv6Ready {
 				if g.repair != nil {
 					_ = g.repair(l.pc)
 				}

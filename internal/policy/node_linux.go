@@ -43,6 +43,16 @@ func (ch nodeChain) clear6() error {
 	if err != nil {
 		return err
 	}
+	if ch.name == "ANYWAN_FWD" {
+		if prior := priorUplink(rules); prior != "" {
+			if e := writeKnob6("all", "forwarding", "0"); e != nil && !os.IsNotExist(e) {
+				return e
+			}
+			if e := writeKnob6(prior, "forwarding", "0"); e != nil && !os.IsNotExist(e) {
+				return e
+			}
+		}
+	}
 	exists := false
 	for _, line := range strings.Split(rules, "\n") {
 		if line == "-N "+ch.name {
@@ -64,7 +74,7 @@ func (ch nodeChain) clear6() error {
 	return err
 }
 
-func setFirewall6(c Config, closeOther6 bool) error {
+func nodeFirewall6(c Config, closeOther6 bool) map[string][]string {
 	byChain := map[string][]string{
 		"ANYWAN_INPUT": {"-i " + c.Iface + " -j DROP"},
 		"ANYWAN_FWD": {
@@ -75,8 +85,20 @@ func setFirewall6(c Config, closeOther6 bool) error {
 		},
 	}
 	if closeOther6 {
-		byChain["ANYWAN_FWD"] = append(byChain["ANYWAN_FWD"], "-i "+c.Uplink6+" -j DROP")
+		// We flipped global net.ipv6.conf.all.forwarding from 0 -> 1.
+		// Block LAN devices from using the phone's Wi-Fi as an IPv6 router
+		// bypassing OpenWrt, and block unsolicited cellular ingress to other
+		// interfaces (also acts as the crash-recovery marker for clear6).
+		byChain["ANYWAN_FWD"] = append(byChain["ANYWAN_FWD"],
+			"-i "+c.LAN+" -o "+c.Uplink6+" -j DROP",
+			"-i "+c.Uplink6+" -j DROP",
+		)
 	}
+	return byChain
+}
+
+func setFirewall6(c Config, closeOther6 bool) error {
+	byChain := nodeFirewall6(c, closeOther6)
 	for _, ch := range nodeChains6 {
 		if _, err := ch.ipt6("-N", ch.name); err != nil {
 			return err
@@ -347,12 +369,14 @@ func nodeRoutes(c Config, tunIdx int, out nl.Route) error {
 
 var node struct {
 	sync.Mutex
-	iface      string
-	restore    bool
-	v6Active   bool
-	uplink6    string
-	restoreV6  bool
-	restoreRA  string
+	iface           string
+	restore         bool
+	v6Active        bool
+	uplink6         string
+	lan6            string
+	restoreAllV6    bool
+	restoreRAUplink string
+	restoreRALAN    string
 }
 
 func StartNode(c Config) (err error) {
@@ -402,23 +426,43 @@ func StartNode(c Config) (err error) {
 	// Errors here are non-fatal so IPv4 continues working via Scheme B fallback.
 	if c.IPv6 != "" && c.Uplink6 != "" {
 		if out6, e6 := uplinkRoute6(c.Uplink6); e6 == nil {
-			cur6, eCur := os.ReadFile(sysctl6(c.Uplink6, "forwarding"))
-			ra6, _ := os.ReadFile(sysctl6(c.Uplink6, "accept_ra"))
-			closeOther6 := eCur == nil && strings.TrimSpace(string(cur6)) == "0"
-			prevRA := strings.TrimSpace(string(ra6))
+			curAll6, eAll := os.ReadFile(sysctl6("all", "forwarding"))
+			raUplink, _ := os.ReadFile(sysctl6(c.Uplink6, "accept_ra"))
+			raLAN, _ := os.ReadFile(sysctl6(c.LAN, "accept_ra"))
+			closeOther6 := eAll == nil && strings.TrimSpace(string(curAll6)) == "0"
+			prevRAUplink := strings.TrimSpace(string(raUplink))
+			prevRALAN := strings.TrimSpace(string(raLAN))
 			if e := setFirewall6(c, closeOther6); e == nil {
 				if e := nodeRoutes6(c, index, out6); e == nil {
-					if prevRA == "1" {
+					if prevRAUplink == "1" {
 						_ = writeKnob6(c.Uplink6, "accept_ra", "2")
 					}
-					if writeKnob6(c.Uplink6, "forwarding", "1") == nil && writeKnob6(c.Iface, "forwarding", "1") == nil {
+					if prevRALAN == "1" {
+						_ = writeKnob6(c.LAN, "accept_ra", "2")
+					}
+					if writeKnob6("all", "forwarding", "1") == nil &&
+						writeKnob6(c.Uplink6, "forwarding", "1") == nil &&
+						writeKnob6(c.Iface, "forwarding", "1") == nil {
 						node.v6Active = true
 						node.uplink6 = c.Uplink6
-						node.restoreV6 = closeOther6
-						if prevRA == "1" {
-							node.restoreRA = "1"
+						node.lan6 = c.LAN
+						node.restoreAllV6 = closeOther6
+						if prevRAUplink == "1" {
+							node.restoreRAUplink = "1"
+						}
+						if prevRALAN == "1" {
+							node.restoreRALAN = "1"
 						}
 					} else {
+						if closeOther6 {
+							_ = writeKnob6("all", "forwarding", "0")
+						}
+						if prevRAUplink == "1" {
+							_ = writeKnob6(c.Uplink6, "accept_ra", "1")
+						}
+						if prevRALAN == "1" {
+							_ = writeKnob6(c.LAN, "accept_ra", "1")
+						}
 						for _, ch := range nodeChains6 {
 							_ = ch.clear6()
 						}
@@ -430,6 +474,9 @@ func StartNode(c Config) (err error) {
 					for _, ch := range nodeChains6 {
 						_ = ch.clear6()
 					}
+					_ = removePolicy6(func(p, t int) bool {
+						return (p == ruleOutbound && t == nodeOut) || (p == ruleReturn && t == nodeIn)
+					}, func(t int) bool { return t == nodeOut || t == nodeIn })
 				}
 			}
 		}
@@ -464,13 +511,21 @@ func cleanupNode(c Config) error {
 			if e := writeKnob6(c.Iface, "forwarding", "0"); e != nil && !os.IsNotExist(e) {
 				err = errors.Join(err, e)
 			}
-			if node.restoreV6 && node.uplink6 != "" {
-				if e := writeKnob6(node.uplink6, "forwarding", "0"); e != nil && !os.IsNotExist(e) {
+			if node.restoreAllV6 {
+				if e := writeKnob6("all", "forwarding", "0"); e != nil && !os.IsNotExist(e) {
 					err = errors.Join(err, e)
 				}
+				if node.uplink6 != "" {
+					if e := writeKnob6(node.uplink6, "forwarding", "0"); e != nil && !os.IsNotExist(e) {
+						err = errors.Join(err, e)
+					}
+				}
 			}
-			if node.restoreRA != "" && node.uplink6 != "" {
-				_ = writeKnob6(node.uplink6, "accept_ra", node.restoreRA)
+			if node.restoreRAUplink != "" && node.uplink6 != "" {
+				_ = writeKnob6(node.uplink6, "accept_ra", node.restoreRAUplink)
+			}
+			if node.restoreRALAN != "" && node.lan6 != "" {
+				_ = writeKnob6(node.lan6, "accept_ra", node.restoreRALAN)
 			}
 		}
 	}
@@ -478,8 +533,10 @@ func cleanupNode(c Config) error {
 	node.restore = false
 	node.v6Active = false
 	node.uplink6 = ""
-	node.restoreV6 = false
-	node.restoreRA = ""
+	node.lan6 = ""
+	node.restoreAllV6 = false
+	node.restoreRAUplink = ""
+	node.restoreRALAN = ""
 	for _, ch := range nodeChains {
 		err = errors.Join(err, ch.clear())
 	}
