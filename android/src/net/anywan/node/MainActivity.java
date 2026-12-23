@@ -164,7 +164,7 @@ public final class MainActivity extends Activity {
             return;
         }
         NodeForm profile = store.readProfile();
-        String meta = profile.name + "  ·  " + profile.gateway;
+        String meta = profile.name + " - " + profile.gateway;
         if (!meta.contentEquals(endpointMeta.getText())) endpointMeta.setText(meta);
         endpointMeta.setVisibility(View.VISIBLE);
     }
@@ -396,7 +396,7 @@ public final class MainActivity extends Activity {
                 + "    ↑ " + NodeForm.formatSpeed(NodeService.upBps);
             String tot = "本次转发流量：" + NodeForm.formatBytes(NodeService.downTotal + NodeService.upTotal)
                 + "（下行 " + NodeForm.formatBytes(NodeService.downTotal)
-                + " · 上行 " + NodeForm.formatBytes(NodeService.upTotal) + "）";
+                + "   上行 " + NodeForm.formatBytes(NodeService.upTotal) + "）";
             if (!spd.contentEquals(speedText.getText())) speedText.setText(spd);
             if (!tot.contentEquals(totalText.getText())) totalText.setText(tot);
         }
